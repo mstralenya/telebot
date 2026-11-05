@@ -118,10 +118,11 @@ module Twitter =
         | multiple -> "<tg-collage>" + String.concat "" multiple + "</tg-collage>"
 
     let internal renderRichTweet (tweet: Tweet) body quotedBody =
-        let main = renderTweet tweet.user_screen_name tweet.user_name body None None + renderMedia tweet.media_extended
+        let withLineBreaks = Option.map (fun (text: string) -> text.ReplaceLineEndings("<br>"))
+        let main = renderTweet tweet.user_screen_name tweet.user_name (withLineBreaks body) None None + renderMedia tweet.media_extended
         match tweet.qrt with
         | Some quote ->
-            main + "Quoting " + renderTweet quote.user_screen_name quote.user_name quotedBody None None + renderMedia quote.media_extended
+            main + "Quoting " + renderTweet quote.user_screen_name quote.user_name (withLineBreaks quotedBody) None None + renderMedia quote.media_extended
         | None -> main
 
     let getTwitterReplyAsync (chatId: ChatId) (url: string) =

@@ -35,10 +35,10 @@ let ``renderTweet formats simple tweet`` () =
 
 [<Fact>]
 let ``renderTweet formats tweet with quote`` () =
-    let result = renderTweet "alice" "Alice" (Some "main") (Some qrt) (Some "qtext")
+    let result = renderTweet "alice" "Alice" (Some "main\ntext") (Some qrt) (Some "quoted\ntext")
     Assert.Contains("Quoting <b>Quoted User</b>", result)
-    Assert.Contains("<blockquote>main</blockquote>", result)
-    Assert.Contains("<blockquote>qtext</blockquote>", result)
+    Assert.Contains("<blockquote>main\ntext</blockquote>", result)
+    Assert.Contains("<blockquote>quoted\ntext</blockquote>", result)
 
 [<Fact>]
 let ``renderTweet preserves attribution for a media-only quote`` () =
@@ -123,9 +123,10 @@ let ``rich tweet with single main and quoted photos uses standalone blocks`` () 
           qrt = Some { qrt with media_extended = [{ media TwitterMedia.Image "https://cdn.example/quote.jpg" with size = {width = 1770; height = 883} }] }
           qrtURL = ""; text = None; tweetID = "1"; tweetURL = ""; user_name = "A < B & C"
           user_profile_image_url = ""; user_screen_name = "alice"; translation = None }
-    let html = renderRichTweet tweet None (Some "quoted text")
+    let html = renderRichTweet tweet (Some "main\r\ntext\n\nnext paragraph") (Some "<i>【TL EN→RU】</i>\nquoted\ntext")
     Assert.Contains("A &lt; B &amp; C", html)
-    Assert.Contains("<blockquote>quoted text</blockquote>", html)
+    Assert.Contains("<blockquote>main<br>text<br><br>next paragraph</blockquote>", html)
+    Assert.Contains("<blockquote><i>【TL EN→RU】</i><br>quoted<br>text</blockquote>", html)
     Assert.Contains("<img src=\"https://cdn.example/main.jpg\"/>Quoting", html)
     Assert.EndsWith("<img src=\"https://cdn.example/quote.jpg\"/>", html)
     Assert.DoesNotContain("tg-collage", html)
