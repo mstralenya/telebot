@@ -156,3 +156,40 @@ let ``rich media escapes URL attributes and rejects non-http sources`` () =
     let html = renderMedia [media TwitterMedia.Image "https://cdn.example/a.jpg?a=1&b=2"; media TwitterMedia.Image "javascript:alert(1)"]
     Assert.Contains("a=1&amp;b=2", html)
     Assert.DoesNotContain("javascript:", html)
+
+let private fxTweet text translation quote : FxTweet =
+    { id = "test"; url = "https://x.com/test/status/1"; text = Some text
+      author = { name = "Test"; screen_name = "test"; avatar_url = None }
+      media = None; translation = translation; community_note = None
+      created_at = None; created_timestamp = 0L; quote = quote }
+
+[<Theory>]
+[<InlineData("You're using an older version of DeepL. To continue using the app, please update to the latest version.")>]
+[<InlineData("You’re using an older version of DeepL.\n\nВы используете старую версию DeepL.")>]
+[<InlineData("You&#39;re using an older version of DeepL.")>]
+[<InlineData("DeepL: quota exceeded")>]
+[<InlineData("[DeepL] Error: Too many requests")>]
+[<InlineData("")>]
+[<InlineData("   ")>]
+[<InlineData(null)>]
+let ``FxTwitter provider errors fall back to the original tweet`` (error: string) =
+    let translation = { text = error; source_lang = "en"; target_lang = "ru" }
+    let tweet = FxConverter.toTweet (fxTweet "Here are your six nominees for Game of the Year." (Some translation) None)
+    Assert.Equal(None, tweet.translation)
+    Assert.Equal(Some "Here are your six nominees for Game of the Year.", tweet.text)
+
+[<Fact>]
+let ``bad quoted translation does not discard a valid main translation`` () =
+    let valid = { text = "Правильный перевод"; source_lang = "en"; target_lang = "ru" }
+    let invalid = { valid with text = "You're using an older version of DeepL." }
+    let quote = fxTweet "Quoted original" (Some invalid) None
+    let tweet = FxConverter.toTweet (fxTweet "Main original" (Some valid) (Some quote))
+    Assert.Equal(Some valid.text, tweet.translation |> Option.map _.text)
+    Assert.Equal(None, tweet.qrt |> Option.bind _.translation)
+    Assert.Equal(Some "Quoted original", tweet.qrt |> Option.bind _.text)
+
+[<Fact>]
+let ``legitimate tweet quoting a provider warning is not rejected`` () =
+    let original = "DeepL says: You're using an older version of DeepL. What changed?"
+    Assert.True(FxConverter.isUsableTranslation (Some original) original)
+    Assert.True(FxConverter.isUsableTranslation (Some "I use DeepL daily") "Я ежедневно использую DeepL")

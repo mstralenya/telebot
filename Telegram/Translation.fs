@@ -271,6 +271,11 @@ module Translation =
         TranslatedText: string
     }
 
+    let internal sanitizeCachedTranslation (cached: CachedTranslation) =
+        if FxConverter.isUsableTranslation (Some cached.OriginalText) cached.TranslatedText then cached
+        else
+            { cached with TranslatedText = cached.OriginalText }
+
     let getSqliteDbPath () = Config.get().SqliteDbPath
 
     /// How long cached translations stay retrievable (matches the "expired" wording shown to users)
@@ -331,7 +336,7 @@ module Translation =
             if reader.Read() then
                 let orig = reader.GetString(0)
                 let trans = reader.GetString(1)
-                Some { OriginalText = orig; TranslatedText = trans }
+                Some(sanitizeCachedTranslation { OriginalText = orig; TranslatedText = trans })
             else
                 None
         with ex ->

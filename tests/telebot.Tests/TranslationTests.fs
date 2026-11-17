@@ -65,3 +65,19 @@ let ``cleanThinkingTags strips reasoning blocks`` (input, expected) =
 [<InlineData("ru", "12345 !@#", true)>]
 let ``target language detection only skips text already in the requested language`` (targetLang, input, expected) =
     Assert.Equal(expected, isLikelyTargetLanguage targetLang input)
+
+[<Fact>]
+let ``cached provider error is replaced with original rich message`` () =
+    let original = "<b>Author</b><blockquote>Original tweet</blockquote><img src=\"https://cdn.example/photo.jpg\"/>"
+    let cached = {
+        OriginalText = original
+        TranslatedText = "<b>Author</b><blockquote><i>【TL EN→RU】</i><br>You&#39;re using an older version of DeepL.<br>Вы используете старую версию DeepL.</blockquote>"
+    }
+    let result = sanitizeCachedTranslation cached
+    Assert.Equal(original, result.OriginalText)
+    Assert.Equal(original, result.TranslatedText)
+
+[<Fact>]
+let ``valid cached translation is preserved`` () =
+    let cached = { OriginalText = "Original"; TranslatedText = "Перевод" }
+    Assert.Equal(cached, sanitizeCachedTranslation cached)
