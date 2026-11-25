@@ -59,6 +59,12 @@ let ``Open Graph media parser classifies image-only slides as photos`` () =
 let ``proxy media URLs resolve relative to their source`` (mediaUrl: string) (expected: string) =
     Assert.Equal(expected, resolveMediaUrl "https://eeinstagram.com" mediaUrl)
 
+[<Fact>]
+let ``relative proxy media resolves against the final response page`` () =
+    Assert.Equal(
+        "https://cdn.example/reels/clip.mp4",
+        resolveMediaUrl "https://cdn.example/reels/preview?tracking=1" "clip.mp4")
+
 [<Theory>]
 [<InlineData("video/mp4", true)>]
 [<InlineData("VIDEO/WEBM", true)>]

@@ -11,7 +11,7 @@ open Telebot.TelemetryService
 
 // Async file download with telemetry and resource management.
 // Streams the response to disk to avoid buffering large media in memory.
-let downloadFileAsync (url: string) (filePath: string) (useProxy: bool) : Async<unit> =
+let private downloadFileWithValidationAsync validate (url: string) (filePath: string) (useProxy: bool) : Async<unit> =
     withOperationTelemetry "file_download" (fun scope ->
         async {
             try
@@ -23,6 +23,7 @@ let downloadFileAsync (url: string) (filePath: string) (useProxy: bool) : Async<
                 let! response = HttpClient.getAsync url useProxy
                 use _ = response
                 response.EnsureSuccessStatusCode() |> ignore
+                validate response.Content.Headers.ContentType
 
                 use targetStream = File.Create filePath
                 do! response.Content.CopyToAsync(targetStream) |> Async.AwaitTask
@@ -43,8 +44,12 @@ let downloadFileAsync (url: string) (filePath: string) (useProxy: bool) : Async<
                 return ()
         }
     )
+
+let downloadFileAsync url filePath useProxy =
+    downloadFileWithValidationAsync ignore url filePath useProxy
+
 // Download media with better async handling
-let downloadMediaAsync (url: string) (isVideo: bool) (useProxy: bool) : Async<GalleryDisplay> =
+let private downloadMediaWithValidationAsync validate (url: string) (isVideo: bool) (useProxy: bool) : Async<GalleryDisplay> =
     withOperationTelemetry "media_download" (fun scope ->
         async {
             let name = Guid.NewGuid()
@@ -56,7 +61,7 @@ let downloadMediaAsync (url: string) (isVideo: bool) (useProxy: bool) : Async<Ga
             let mediaType = if isVideo then "video" else "image"
             TelemetryScope.logInfo (sprintf "Downloading %s media" mediaType) scope
 
-            do! downloadFileAsync url fileName useProxy
+            do! downloadFileWithValidationAsync validate url fileName useProxy
 
             if isVideo then
                 do! ensureVideoHasAudioAsync fileName
@@ -64,6 +69,20 @@ let downloadMediaAsync (url: string) (isVideo: bool) (useProxy: bool) : Async<Ga
             return if isVideo then Video fileName else Photo fileName
         }
     )
+
+let downloadMediaAsync url isVideo useProxy =
+    downloadMediaWithValidationAsync ignore url isVideo useProxy
+
+let internal downloadCheckedMediaAsync url isVideo useProxy =
+    let expected = if isVideo then "video/" else "image/"
+    let validate (contentType: System.Net.Http.Headers.MediaTypeHeaderValue) =
+        if not (isNull contentType) then
+            let mediaType = contentType.MediaType
+            if not (mediaType.StartsWith(expected, StringComparison.OrdinalIgnoreCase)
+                    || mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase)) then
+                raise (InvalidDataException($"Expected {expected} media but received {mediaType}"))
+
+    downloadMediaWithValidationAsync validate url isVideo useProxy
 
 let downloadMediaWithAudioAsync (url: string) (audioUrl: string option) (isVideo: bool) (useProxy: bool) : Async<GalleryDisplay> =
     match audioUrl with

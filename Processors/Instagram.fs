@@ -320,7 +320,7 @@ module Instagram =
         match Uri.TryCreate(mediaUrl, UriKind.Absolute) with
         | true, absolute when absolute.Scheme = Uri.UriSchemeHttp || absolute.Scheme = Uri.UriSchemeHttps ->
             absolute.ToString()
-        | _ -> Uri(Uri(proxyBase.TrimEnd('/') + "/"), mediaUrl).ToString()
+        | _ -> Uri(Uri(proxyBase), mediaUrl).ToString()
 
     let internal classifyMediaContentType (contentType: string option) =
         contentType
@@ -332,11 +332,12 @@ module Instagram =
     let internal matchesExpectedMediaType (expectedIsVideo: bool option) (actualIsVideo: bool) =
         expectedIsVideo |> Option.forall ((=) actualIsVideo)
 
-    let private tryGetMediaViaProxyPath
+    let private tryUseMediaViaProxyPath
         (path: string)
         (expectedIsVideo: bool option)
         (useProxy: bool)
-        : Async<(string * bool) option> =
+        (useMedia: string -> bool -> Async<'T>)
+        : Async<'T option> =
 
         let proxies = [
             "https://eeinstagram.com"
@@ -369,22 +370,35 @@ module Instagram =
                                 |> Option.bind (fun message -> message.RequestUri |> Option.ofObj)
                                 |> Option.map string
                                 |> Option.defaultValue $"{proxyBase}{path}"
-                            return Some(mediaUrl, isVideo)
+                            let! media = useMedia mediaUrl isVideo
+                            return Some media
                         | Some _ -> return! tryProxies rest
                         | None ->
                             let! html = response.Content.ReadAsStringAsync() |> Async.AwaitTask
                             match tryGetOpenGraphMedia html with
                             | Some (url, isVideo) when matchesExpectedMediaType expectedIsVideo isVideo ->
-                                return Some(resolveMediaUrl proxyBase url, isVideo)
+                                let responseUrl =
+                                    response.RequestMessage
+                                    |> Option.ofObj
+                                    |> Option.bind (fun message -> Option.ofObj message.RequestUri)
+                                    |> Option.map string
+                                    |> Option.defaultValue proxyBase
+                                let! media = useMedia (resolveMediaUrl responseUrl url) isVideo
+                                return Some media
                             | _ -> return! tryProxies rest
                     else
                         return! tryProxies rest
-                    with ex ->
-                        Log.Error(ex, $"Error requesting from proxy {proxyBase}")
+                    with
+                    | :? OperationCanceledException as ex -> return raise ex
+                    | ex ->
+                        Log.Warning(ex, "Instagram proxy {Provider} failed for {Path}; trying next provider", proxyBase, path)
                         return! tryProxies rest
             }
 
         tryProxies proxies
+
+    let private tryGetMediaViaProxyPath path expectedIsVideo useProxy =
+        tryUseMediaViaProxyPath path expectedIsVideo useProxy (fun url isVideo -> async.Return(url, isVideo))
 
     let private tryGetMediaUrlViaProxyPath (path: string) (isVideo: bool) (useProxy: bool) : Async<string option> =
         async {
@@ -397,14 +411,8 @@ module Instagram =
         tryGetMediaUrlViaProxyPath $"/reel/{shortcode}/" isVideo useProxy
 
     let private tryDownloadMediaViaProxyPath (path: string) (isVideo: bool) (useProxy: bool) : Async<GalleryDisplay option> =
-        async {
-            let! mediaUrlOpt = tryGetMediaUrlViaProxyPath path isVideo useProxy
-            match mediaUrlOpt with
-            | Some mediaUrl ->
-                let! gallery = downloadMediaAsync mediaUrl isVideo useProxy
-                return Some gallery
-            | None -> return None
-        }
+        tryUseMediaViaProxyPath path (Some isVideo) useProxy (fun url actualIsVideo ->
+            downloadCheckedMediaAsync url actualIsVideo useProxy)
 
     let private tryDownloadMediaViaProxy (shortcode: string) (isVideo: bool) (useProxy: bool) : Async<GalleryDisplay option> =
         tryDownloadMediaViaProxyPath $"/reel/{shortcode}/" isVideo useProxy
@@ -474,24 +482,37 @@ module Instagram =
             let useProxy = Telebot.HttpClient.ProxyConfig.useProxyForInstagramReels()
             let! media = fetchMediaData rId useProxy
 
-            match media.Data |> Option.bind _.InstagramXdt with
-            | Some xdt ->
+            let legacyVideo =
+                media.Data
+                |> Option.bind _.InstagramXdt
+                |> Option.bind (fun xdt -> xdt.VideoUrl |> Option.map (fun url -> url, xdt))
+
+            match legacyVideo with
+            | Some (url, xdt) ->
                 let audioUrl = findAudioUrl xdt.DashInfo xdt.ClipsMetadata
 
                 if audioUrl.IsSome then
                     Log.Information $"Found DASH or licensed audio stream for reel {rId}"
 
-                match xdt.VideoUrl with
-                | Some url ->
-                    let! gallery = [| downloadMediaWithAudioAsync url audioUrl true useProxy |] |> Async.Parallel
-                    return Reply.createGallery gallery None
-                | None -> return Reply.createMessage "Failed to download reel"
+                let! video = downloadMediaWithAudioAsync url audioUrl true useProxy
+                return Reply.createGallery [| video |] None
             | None ->
                 Log.Information $"GraphQL query failed for reel {rId}. Trying proxy fallback..."
                 let! proxyMedia = tryDownloadMediaViaProxy rId true useProxy
                 match proxyMedia with
                 | Some gallery -> return Reply.createGallery [| gallery |] None
-                | None -> return Reply.createMessage "Failed to download reel"
+                | None ->
+                    let! modernMedia = fetchModernPostMedia rId useProxy
+                    let video =
+                        modernMedia
+                        |> Option.bind (fun (items, _) -> items |> List.tryFind snd)
+                    match video with
+                    | Some (url, _) ->
+                        let! item = downloadCheckedMediaAsync url true useProxy
+                        return Reply.createGallery [| item |] None
+                    | None ->
+                        Log.Warning("No Instagram provider returned downloadable video for reel {Shortcode}", rId)
+                        return Reply.createMessage "Failed to download reel"
         }
 
     let private downloadPost pId mediaIndex =
