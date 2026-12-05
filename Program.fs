@@ -40,36 +40,39 @@ let appVersion () =
 
 // Graceful shutdown handler
 let setupGracefulShutdown () =
-    let shutdown () =
+    let mutable shutdownStarted = 0
+
+    let runShutdown () =
         async {
-            Log.Information("Initiating graceful shutdown...")
+            if System.Threading.Interlocked.Exchange(&shutdownStarted, 1) = 0 then
+                Log.Information("Initiating graceful shutdown...")
 
-            try
                 try
-                    // Cancel all background operations
-                    cancellationTokenSource.Cancel()
+                    try
+                        // Cancel all background operations
+                        cancellationTokenSource.Cancel()
 
-                    // Shutdown services in reverse order
-                    do! shutdownBusAsync()
-                    Telebot.HttpClient.cleanup()
-                    shutdown()
+                        // Shutdown services in reverse order
+                        do! shutdownBusAsync()
+                        Telebot.HttpClient.cleanup()
+                        Telebot.TelemetryService.shutdown()
 
-                    Log.Information("Graceful shutdown completed")
-                with
-                | ex -> Log.Error(ex, "Error during shutdown")
-            finally
-                Log.CloseAndFlush()
+                        Log.Information("Graceful shutdown completed")
+                    with
+                    | ex -> Log.Error(ex, "Error during shutdown")
+                finally
+                    Log.CloseAndFlush()
         }
 
     // Handle console cancel events
     Console.CancelKeyPress.Add(fun _ ->
-        shutdown() |> Async.RunSynchronously
+        runShutdown() |> Async.RunSynchronously
         Environment.Exit(0)
     )
 
     // Handle process termination
     AppDomain.CurrentDomain.ProcessExit.Add(fun _ ->
-        shutdown() |> Async.RunSynchronously
+        runShutdown() |> Async.RunSynchronously
     )
 
 // Create and configure host with dependency injection
@@ -139,7 +142,9 @@ let mainAsync () : Async<int> =
                             |> Config.withReadTokenFromEnv "TELEGRAM_BOT_TOKEN"
 
                         let configWithLogger = {
-                            config with RequestLogger = Some(SerilogLogger())
+                            config with
+                                RequestLogger = Some(SerilogLogger())
+                                AllowedUpdates = Some (seq [ "message"; "callback_query"; "inline_query"; "chosen_inline_result" ])
                         }
 
                         // Remove webhook and start polling

@@ -26,6 +26,12 @@ let receivedMessagesCounter =
 let unprocessedMessagesCounter =
     Metrics.CreateCounter("telebot_unprocessed_messages_total", "Number of messages read but not processed", [|"chat"; "chat_type"; "user"|])
 
+let inlineQueriesCounter =
+    Metrics.CreateCounter("telebot_inline_queries_total", "Total number of inline queries received", [|"platform"; "status"|])
+
+let chosenInlineResultsCounter =
+    Metrics.CreateCounter("telebot_chosen_inline_results_total", "Total number of chosen inline results")
+
 
 
 // HTTP client metrics

@@ -70,13 +70,18 @@ module TelemetryScope =
         { scope with Context = scope.Context |> TelemetryContext.withProperty key value }
 
     let logInfo message scope =
-        use _ = LogContext.PushProperty("CorrelationId", scope.Context.CorrelationId)
-        use _ = LogContext.PushProperty("OperationName", scope.Context.OperationName)
-        scope.Context.UserId |> Option.iter (fun id -> LogContext.PushProperty("UserId", id) |> ignore)
-        scope.Context.ChatId |> Option.iter (fun id -> LogContext.PushProperty("ChatId", id) |> ignore)
-        scope.Context.MessageId |> Option.iter (fun id -> LogContext.PushProperty("MessageId", id) |> ignore)
+        let scopes = ResizeArray<IDisposable>()
+        try
+            scopes.Add(LogContext.PushProperty("CorrelationId", scope.Context.CorrelationId))
+            scopes.Add(LogContext.PushProperty("OperationName", scope.Context.OperationName))
+            scope.Context.UserId |> Option.iter (fun id -> scopes.Add(LogContext.PushProperty("UserId", id)))
+            scope.Context.ChatId |> Option.iter (fun id -> scopes.Add(LogContext.PushProperty("ChatId", id)))
+            scope.Context.MessageId |> Option.iter (fun id -> scopes.Add(LogContext.PushProperty("MessageId", id)))
 
-        Log.Information(message)
+            Log.Information(message)
+        finally
+            for i = scopes.Count - 1 downto 0 do
+                scopes[i].Dispose()
 
     let logWarning message scope =
         use _ = LogContext.PushProperty("CorrelationId", scope.Context.CorrelationId)

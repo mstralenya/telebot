@@ -113,6 +113,16 @@ let ``Twitter API URL is unchanged by translation handling when language is disa
     let result = buildTwitterApiUrl "https://api.fxtwitter.com" None url
     Assert.Equal("https://api.fxtwitter.com/user/status/123?ref=test", result)
 
+[<Theory>]
+[<InlineData("https://www.x.com/user/status/123", "https://api.fxtwitter.com/user/status/123")>]
+[<InlineData("http://twitter.com/user/status/123", "https://api.fxtwitter.com/user/status/123")>]
+[<InlineData("https://www.twitter.com/user/status/123?s=20", "https://api.fxtwitter.com/user/status/123?s=20")>]
+[<InlineData("https://X.COM/user/status/123", "https://api.fxtwitter.com/user/status/123")>]
+[<InlineData("www.x.com/user/status/123", "https://api.fxtwitter.com/user/status/123")>]
+let ``Twitter API URL rewrites www, http, and uppercase hosts to FxTwitter`` (input: string, expected: string) =
+    let result = buildTwitterApiUrl "https://api.fxtwitter.com/" None input
+    Assert.Equal(expected, result)
+
 let private media kind url : TwitterMediaExtended =
     { altText = None; size = { width = 640; height = 480 }; thumbnail_url = ""; mediaType = kind; url = url }
 

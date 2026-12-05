@@ -17,7 +17,7 @@ open Wolverine.Attributes
 
 module TikTok =
     /// Resolves a dotted path (e.g. "data.play") to a JSON value rendered as a string
-    let private getJsonToken (json: JsonNode) (path: string) =
+    let internal getJsonToken (json: JsonNode) (path: string) =
         path.Split('.')
         |> Array.fold (fun (node: JsonNode option) segment ->
             node
@@ -28,10 +28,13 @@ module TikTok =
         |> Option.map _.ToString()
         |> Option.defaultValue ""
 
-    let private fetchTikTokUrl url =
+    let internal buildTikTokApiUrl (url: string) =
+        $"https://www.tikwm.com/api/?url={Uri.EscapeDataString url}&hd=1"
+
+    let internal fetchTikTokUrl url =
         async {
             let useProxy = HttpClient.ProxyConfig.useProxyForTikTok()
-            let! response = HttpClient.getAsync $"https://www.tikwm.com/api/?url={url}?hd=1" useProxy
+            let! response = HttpClient.getAsync (buildTikTokApiUrl url) useProxy
             use _ = response
 
             match response.StatusCode with
@@ -42,7 +45,7 @@ module TikTok =
         }
 
     let tikTokRegex =
-        Regex(@"http(s)?://(www\.)?(\w+\.)?tiktok.com/(.*)", RegexOptions.Compiled)
+        Regex(@"https?://(?:www\.)?(?:\w+\.)?tiktok\.com/[^\s]+", RegexOptions.Compiled ||| RegexOptions.IgnoreCase)
 
     let getTikTokAudioLinks (message: string option) =
         match message with

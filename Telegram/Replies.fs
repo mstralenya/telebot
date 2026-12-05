@@ -1,6 +1,7 @@
 module Telebot.Replies
 
 open System
+open System.Text
 open System.Text.RegularExpressions
 open System.IO
 open Funogram.Api
@@ -47,14 +48,100 @@ let getLinks (regex: Regex) (text: string option) =
 let createReplyParameters (messageId: MessageId) (chatId: ChatId) =
     ReplyParameters.Create(messageId.MessageId, chatId, allowSendingWithoutReply = true)
 
+let private htmlTagRegex =
+    Regex(@"^<\s*(/?)\s*([A-Za-z0-9-]+)[^>]*>$", RegexOptions.Compiled)
+
+let private voidHtmlTags =
+    set [ "br"; "hr"; "img"; "input"; "meta"; "link" ]
+
+/// Truncates an HTML-formatted Telegram message without leaving formatting tags open.
+/// The returned string never exceeds maxLength, including its markup.
 let truncateWithEllipsis (input: string option) (maxLength: int) : string option =
     match input with
     | Some str ->
         if str.Length <= maxLength then
             Some str
+        elif maxLength <= 0 then
+            Some String.Empty
+        elif maxLength <= 3 then
+            Some(str.Substring(0, maxLength))
         else
-            let truncated = str.Substring(0, maxLength - 3)
-            Some(truncated + "...")
+            let result = StringBuilder(maxLength)
+            let openTags = ResizeArray<string>()
+
+            let closingTagsLength () =
+                openTags |> Seq.sumBy (fun tag -> tag.Length + 3)
+
+            let canAppend tokenLength =
+                result.Length + tokenLength + 3 + closingTagsLength () <= maxLength
+
+            let mutable index = 0
+            let mutable truncated = false
+
+            while index < str.Length && not truncated do
+                if str[index] = '<' then
+                    let tagEnd = str.IndexOf('>', index)
+                    if tagEnd < 0 then
+                        truncated <- true
+                    else
+                        let token = str.Substring(index, tagEnd - index + 1)
+                        let tagMatch = htmlTagRegex.Match(token)
+
+                        if not tagMatch.Success then
+                            if canAppend token.Length then
+                                result.Append(token) |> ignore
+                                index <- tagEnd + 1
+                            else
+                                truncated <- true
+                        else
+                            let tagName = tagMatch.Groups[2].Value.ToLowerInvariant()
+                            let isClosing = tagMatch.Groups[1].Value = "/"
+                            let isSelfClosing = token.TrimEnd().EndsWith("/>") || voidHtmlTags.Contains tagName
+
+                            if isClosing && openTags.Count > 0 && openTags[openTags.Count - 1] = tagName then
+                                let openTag = openTags[openTags.Count - 1]
+                                openTags.RemoveAt(openTags.Count - 1)
+                                if canAppend token.Length then
+                                    result.Append(token) |> ignore
+                                    index <- tagEnd + 1
+                                else
+                                    openTags.Add(openTag)
+                                    truncated <- true
+                            elif not isClosing && not isSelfClosing then
+                                openTags.Add(tagName)
+                                if canAppend token.Length then
+                                    result.Append(token) |> ignore
+                                    index <- tagEnd + 1
+                                else
+                                    openTags.RemoveAt(openTags.Count - 1)
+                                    truncated <- true
+                            elif canAppend token.Length then
+                                result.Append(token) |> ignore
+                                index <- tagEnd + 1
+                            else
+                                truncated <- true
+                else
+                    // Keep HTML entities and UTF-16 surrogate pairs intact.
+                    let tokenLength =
+                        if str[index] = '&' then
+                            let entityEnd = str.IndexOf(';', index)
+                            if entityEnd > index && entityEnd - index <= 10 then entityEnd - index + 1 else 1
+                        elif Char.IsHighSurrogate(str[index]) && index + 1 < str.Length && Char.IsLowSurrogate(str[index + 1]) then
+                            2
+                        else
+                            1
+
+                    if canAppend tokenLength then
+                        result.Append(str, index, tokenLength) |> ignore
+                        index <- index + tokenLength
+                    else
+                        truncated <- true
+
+            result.Append("...") |> ignore
+            for tag in Seq.rev openTags do
+                result.Append("</").Append(tag).Append('>') |> ignore
+
+            Some(result.ToString())
     | None -> None
 
 
@@ -78,6 +165,14 @@ let sendRequestAsync (req: 'TReq) (ctx: UpdateContext) =
     }
 
 
+let private tryDeleteFileAsync (filePath: string) =
+    async {
+        try
+            do! deleteFileAsync filePath
+        with ex ->
+            Log.Warning(ex, "Failed to delete temporary file {FilePath}", filePath)
+    }
+
 let private sendMediaWithCaption
     (fileToSend: string)
     (caption: string option)
@@ -87,49 +182,22 @@ let private sendMediaWithCaption
     (ctx: UpdateContext)
     =
     async {
-        let req =
-            Req.SendPhoto.Make(
-                chatId,
-                InputFile.File(fileToSend, File.OpenRead fileToSend),
-                parseMode = ParseMode.HTML,
-                replyParameters = createReplyParameters messageId chatId,
-                ?caption = caption,
-                ?replyMarkup = replyMarkup
-            )
+        try
+            use stream = File.OpenRead fileToSend
+            let req =
+                Req.SendPhoto.Make(
+                    chatId,
+                    InputFile.File(fileToSend, stream),
+                    parseMode = ParseMode.HTML,
+                    replyParameters = createReplyParameters messageId chatId,
+                    ?caption = caption,
+                    ?replyMarkup = replyMarkup
+                )
 
-        do! sendRequestAsync req ctx
-        do! deleteFileAsync fileToSend
+            do! sendRequestAsync req ctx
+        finally
+            tryDeleteFileAsync fileToSend |> Async.RunSynchronously
     }
-
-// Prepares a video and its thumbnail for sending; opens the streams for upload.
-let private buildVideoInputsAsync (videoPath: string) =
-    async {
-        let! thumbnailPath = getVideoThumbnailAsync videoPath
-        let! duration, width, height = getVideoSizeAsync videoPath
-        let videoFile = InputFile.File(videoPath, File.OpenRead videoPath)
-        return videoFile, thumbnailPath, duration, width, height
-    }
-
-let private makeSendVideoRequest (chatId: ChatId) (inputs: InputFile * string option * int64 option * int64 option * int64 option) caption markup (messageId: MessageId) ctx =
-    let (videoFile, thumbnailPath, duration, width, height) = inputs
-    let thumbnail =
-        thumbnailPath |> Option.map (fun thumb -> InputFile.File(thumb, File.OpenRead thumb))
-
-    Req.SendVideo.Make(
-        chatId,
-        videoFile,
-        parseMode = ParseMode.HTML,
-        replyParameters = createReplyParameters messageId chatId,
-        showCaptionAboveMedia = true,
-        disableNotification = true,
-        supportsStreaming = true,
-        ?thumbnail = thumbnail,
-        ?width = width,
-        ?height = height,
-        ?duration = duration,
-        ?caption = caption,
-        ?replyMarkup = markup
-    )
 
 let private sendVideoWithThumbnailAsync
     (videoPath: string)
@@ -140,44 +208,78 @@ let private sendVideoWithThumbnailAsync
     (ctx: UpdateContext)
     =
     async {
-        let! inputs = buildVideoInputsAsync videoPath
-        do! sendRequestAsync (makeSendVideoRequest chatId inputs caption replyMarkup messageId ctx) ctx
-        do! deleteFileAsync (getThumbnailName videoPath)
-        do! deleteFileAsync videoPath
+        let! thumbnailPath = getVideoThumbnailAsync videoPath
+        try
+            let! duration, width, height = getVideoSizeAsync videoPath
+            use videoStream = File.OpenRead videoPath
+            let videoFile = InputFile.File(videoPath, videoStream)
+            let thumbStreamOpt = thumbnailPath |> Option.map File.OpenRead
+            try
+                let thumbnail =
+                    Option.map2 (fun thumb stream -> InputFile.File(thumb, stream)) thumbnailPath thumbStreamOpt
+                let req =
+                    Req.SendVideo.Make(
+                        chatId,
+                        videoFile,
+                        parseMode = ParseMode.HTML,
+                        replyParameters = createReplyParameters messageId chatId,
+                        showCaptionAboveMedia = true,
+                        disableNotification = true,
+                        supportsStreaming = true,
+                        ?thumbnail = thumbnail,
+                        ?width = width,
+                        ?height = height,
+                        ?duration = duration,
+                        ?caption = caption,
+                        ?replyMarkup = replyMarkup
+                    )
+                do! sendRequestAsync req ctx
+            finally
+                thumbStreamOpt |> Option.iter _.Dispose()
+        finally
+            thumbnailPath |> Option.iter (fun thumb -> tryDeleteFileAsync thumb |> Async.RunSynchronously)
+            tryDeleteFileAsync videoPath |> Async.RunSynchronously
     }
 
 let private sendAudioAsync (audioPath: string) (messageId: MessageId) (chatId: ChatId) (ctx: UpdateContext) =
     async {
-        let req =
-            Req.SendAudio.Make(
-                chatId,
-                InputFile.File(audioPath, File.OpenRead audioPath),
-                replyParameters = createReplyParameters messageId chatId,
-                disableNotification = true
-            )
+        try
+            use stream = File.OpenRead audioPath
+            let req =
+                Req.SendAudio.Make(
+                    chatId,
+                    InputFile.File(audioPath, stream),
+                    replyParameters = createReplyParameters messageId chatId,
+                    disableNotification = true
+                )
 
-        do! sendRequestAsync req ctx
-        do! deleteFileAsync audioPath
+            do! sendRequestAsync req ctx
+        finally
+            tryDeleteFileAsync audioPath |> Async.RunSynchronously
     }
 
-let private createMediaInputAsync (media: GalleryDisplay) =
+let private createMediaInputAsync (media: GalleryDisplay) : Async<InputMedia * IDisposable> =
     async {
         match media with
-        | Photo p -> return InputMedia.Photo(InputMediaPhoto.Create("photo", InputFile.File(p, File.OpenRead p), parseMode = ParseMode.HTML))
+        | Photo p ->
+            let stream = File.OpenRead p
+            let input = InputMedia.Photo(InputMediaPhoto.Create("photo", InputFile.File(p, stream), parseMode = ParseMode.HTML))
+            return input, (stream :> IDisposable)
         | Video v ->
-            let! (videoFile, thumbnailPath, duration, width, height) = buildVideoInputsAsync v
-
-            return InputMedia.Video(
-                InputMediaVideo.Create(
-                    "video",
-                    videoFile,
-                    parseMode = ParseMode.HTML,
-                    ?duration = duration,
-                    ?width = width,
-                    ?height = height,
-                    ?thumbnail = thumbnailPath
+            let! duration, width, height = getVideoSizeAsync v
+            let stream = File.OpenRead v
+            let input =
+                InputMedia.Video(
+                    InputMediaVideo.Create(
+                        "video",
+                        InputFile.File(v, stream),
+                        parseMode = ParseMode.HTML,
+                        ?duration = duration,
+                        ?width = width,
+                        ?height = height
+                    )
                 )
-            )
+            return input, (stream :> IDisposable)
     }
 
 let internal getMediaSize (media: GalleryDisplay) =
@@ -218,76 +320,82 @@ let private sendMediaGalleryAsync
     (ctx: UpdateContext)
     =
     async {
-        let chunks = chunkGalleryMedia media
+        try
+            let chunks = chunkGalleryMedia media
 
-        let textReq =
-            caption
-            |> Option.map (fun msg ->
-                let req =
-                    Req.SendMessage.Make(
-                        chatId,
-                        msg,
-                        replyParameters = createReplyParameters messageId chatId,
-                        parseMode = ParseMode.HTML,
-                        ?replyMarkup = replyMarkup
-                    )
+            let textReq =
+                caption
+                |> Option.map (fun msg ->
+                    let req =
+                        Req.SendMessage.Make(
+                            chatId,
+                            msg,
+                            replyParameters = createReplyParameters messageId chatId,
+                            parseMode = ParseMode.HTML,
+                            ?replyMarkup = replyMarkup
+                        )
 
-                sendRequestAsync req ctx)
+                    sendRequestAsync req ctx)
 
-        let mediaReqs =
-            chunks
-            |> List.map (fun chunk ->
-                async {
-                    match chunk with
-                    | [] -> ()
-                    // Single item chunks must be sent using the specific photo/video send methods
-                    // as sendMediaGroup requires at least 2 items.
-                    | [ Photo p ] ->
-                        let req =
-                            Req.SendPhoto.Make(
-                                chatId,
-                                InputFile.File(p, File.OpenRead p),
-                                parseMode = ParseMode.HTML,
-                                replyParameters = createReplyParameters messageId chatId
-                            )
-                        do! sendRequestAsync req ctx
-                    | [ Video v ] ->
-                        let! inputs = buildVideoInputsAsync v
-                        do! sendRequestAsync (makeSendVideoRequest chatId inputs None None messageId ctx) ctx
-                    | multipleMedia ->
-                        let! g =
-                            multipleMedia
-                            |> List.map createMediaInputAsync
-                            |> Async.Parallel
+            let mediaReqs =
+                chunks
+                |> List.map (fun chunk ->
+                    async {
+                        match chunk with
+                        | [] -> ()
+                        // Single item chunks must be sent using the specific photo/video send methods
+                        // as sendMediaGroup requires at least 2 items.
+                        | [ Photo p ] ->
+                            use stream = File.OpenRead p
+                            let req =
+                                Req.SendPhoto.Make(
+                                    chatId,
+                                    InputFile.File(p, stream),
+                                    parseMode = ParseMode.HTML,
+                                    replyParameters = createReplyParameters messageId chatId
+                                )
+                            do! sendRequestAsync req ctx
+                        | [ Video v ] ->
+                            do! sendVideoWithThumbnailAsync v None None messageId chatId ctx
+                        | multipleMedia ->
+                            let! prepared =
+                                multipleMedia
+                                |> List.map createMediaInputAsync
+                                |> Async.Parallel
 
-                        let req =
-                            Req.SendMediaGroup.Make(
-                                chatId,
-                                g,
-                                disableNotification = true,
-                                replyParameters = createReplyParameters messageId chatId
-                            )
-                        do! sendRequestAsync req ctx
-                })
+                            try
+                                let g = prepared |> Array.map fst
+                                let req =
+                                    Req.SendMediaGroup.Make(
+                                        chatId,
+                                        g,
+                                        disableNotification = true,
+                                        replyParameters = createReplyParameters messageId chatId
+                                    )
+                                do! sendRequestAsync req ctx
+                            finally
+                                prepared |> Array.iter (fun (_, disposable) -> disposable.Dispose())
+                    })
 
-        let requests =
-            match textReq with
-            | Some textReq -> textReq :: mediaReqs
-            | None -> mediaReqs
+            let requests =
+                match textReq with
+                | Some textReq -> textReq :: mediaReqs
+                | None -> mediaReqs
 
-        for request in requests do
-            do! request
+            for request in requests do
+                do! request
+        finally
+            // Always delete all temporary files and thumbnails
+            let pathsToDelete =
+                media
+                |> Seq.collect (fun m ->
+                    match m with
+                    | Photo p -> seq [ p ]
+                    | Video v -> seq [ v; getThumbnailName v ])
 
-        // Correctly delete all temporary files and thumbnails
-        let pathsToDelete =
-            media
-            |> Seq.collect (fun m ->
-                match m with
-                | Photo p -> seq [ p ]
-                | Video v -> seq [ v; getThumbnailName v ])
-
-        for path in pathsToDelete do
-            do! deleteFileAsync path
+            for path in pathsToDelete do
+                if File.Exists path then
+                    tryDeleteFileAsync path |> Async.RunSynchronously
     }
 
 /// Sends a reply back to the chat that produced the original message.
@@ -338,19 +446,30 @@ let rec replyAsync (reply: Reply, messageId: MessageId, chatId: ChatId, ctx: Upd
 
         | Gallery imageGallery ->
             let caption = truncateWithEllipsis imageGallery.Caption 1024
+            let maxTelegramFileSize = 50L * 1024L * 1024L
 
             let! processedMedia =
                 imageGallery.Media
                 |> List.map (function
-                    | Photo p -> async { return Photo p }
+                    | Photo p -> async { return Some (Photo p) }
                     | Video v ->
                         async {
                             let! shrunk = shrinkVideoIfNeededAsync v
-                            return Video shrunk
+                            if File.Exists shrunk && FileInfo(shrunk).Length > maxTelegramFileSize then
+                                Log.Information $"Gallery video size is greater than 50 MB. Deleting file: %s{shrunk}"
+                                do! tryDeleteFileAsync shrunk
+                                return None
+                            else
+                                return Some (Video shrunk)
                         })
                 |> Async.Parallel
 
-            match List.ofArray processedMedia with
+            match processedMedia |> Array.choose id |> List.ofArray with
+            | [] ->
+                match caption with
+                | Some msg ->
+                    do! replyAsync (Message (msg, imageGallery.ReplyMarkup), messageId, chatId, ctx)
+                | None -> ()
             | [ singleMedia ] ->
                 match singleMedia with
                 | Photo p -> do! sendMediaWithCaption p caption imageGallery.ReplyMarkup messageId chatId ctx

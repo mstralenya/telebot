@@ -8,6 +8,7 @@ open Funogram.Telegram.Types
 open Serilog
 open Telebot.Blacklist
 open Telebot.Bus
+open Telebot.InlineHandler
 open Telebot.Messages
 open Telebot.PrometheusMetrics
 open Telebot.Replies
@@ -175,13 +176,13 @@ let private handleCallbackQueryAsync (ctx: UpdateContext) (cb: CallbackQuery) : 
 // Enhanced update handler with telemetry
 let updateArrivedAsync (ctx: UpdateContext) : Async<unit> =
     async {
-        match ctx.Update.Message, ctx.Update.CallbackQuery with
+        match ctx.Update.Message, ctx.Update.CallbackQuery, ctx.Update.InlineQuery, ctx.Update.ChosenInlineResult with
         | Some {
                    MessageId = messageId
                    Chat = chat
                    Text = messageText
                    From = user
-               }, _ ->
+               }, _, _, _ ->
             let chatName = getChatOrUserName chat user
             let chatType = getChatType chat
             let senderName = getUserName user
@@ -232,8 +233,12 @@ let updateArrivedAsync (ctx: UpdateContext) : Async<unit> =
                         TelemetryScope.logInfo "Message processed and sent to bus successfully" scope
                     }
                 )
-        | _, Some cb ->
+        | _, Some cb, _, _ ->
             return! handleCallbackQueryAsync ctx cb
+        | _, _, Some iq, _ ->
+            return! handleInlineQueryAsync ctx iq
+        | _, _, _, Some cir ->
+            return! handleChosenInlineResultAsync ctx cir
         | _ ->
             return ()
     }

@@ -240,6 +240,7 @@ module Translation =
                     use content = new StringContent(serializeRequest model systemPrompt text endpointType, Encoding.UTF8, "application/json")
                     let client = Telebot.HttpClient.createLlmClient ()
                     let! response = client.PostAsync(endpoint, content) |> Async.AwaitTask
+                    use _ = response
 
                     if not response.IsSuccessStatusCode then
                         let! errContent = response.Content.ReadAsStringAsync() |> Async.AwaitTask

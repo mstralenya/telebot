@@ -101,32 +101,33 @@ let downloadMediaWithAudioAsync (url: string) (audioUrl: string option) (isVideo
                 TelemetryScope.addProperty "final_file" finalFile scope |> ignore
                 TelemetryScope.logInfo "Downloading DASH video and audio separately" scope
 
-                let! _ = Async.Parallel [ downloadFileAsync url videoFile useProxy; downloadFileAsync aUrl audioFile useProxy ]
+                try
+                    let! _ = Async.Parallel [ downloadFileAsync url videoFile useProxy; downloadFileAsync aUrl audioFile useProxy ]
 
-                TelemetryScope.logInfo "Files downloaded, initiating ffmpeg merge" scope
+                    TelemetryScope.logInfo "Files downloaded, initiating ffmpeg merge" scope
 
-                let ffmpegArgs = sprintf "-y -v error -i \"%s\" -i \"%s\" -c:v copy -c:a aac \"%s\"" videoFile audioFile finalFile
+                    let ffmpegArgs = sprintf "-y -v error -i \"%s\" -i \"%s\" -c:v copy -c:a aac \"%s\"" videoFile audioFile finalFile
 
-                let fallbackToVideoAsync reason =
-                    async {
-                        TelemetryScope.logError None reason scope
-                        if not (File.Exists videoFile) then
-                            return raise (FileNotFoundException("Downloaded video disappeared before FFmpeg fallback", videoFile))
-                        File.Move(videoFile, finalFile, true)
-                        do! ensureVideoHasAudioAsync finalFile
-                    }
+                    let fallbackToVideoAsync reason =
+                        async {
+                            TelemetryScope.logError None reason scope
+                            if not (File.Exists videoFile) then
+                                return raise (FileNotFoundException("Downloaded video disappeared before FFmpeg fallback", videoFile))
+                            File.Move(videoFile, finalFile, true)
+                            do! ensureVideoHasAudioAsync finalFile
+                        }
 
-                match! runProcessCaptureAsync "ffmpeg" ffmpegArgs ffmpegTimeoutMs with
-                | Error msg ->
-                    do! fallbackToVideoAsync $"Failed to merge audio: {msg}"
-                | Ok (mergeExitCode, _, error) ->
-                    if mergeExitCode <> 0 then
-                        do! fallbackToVideoAsync $"Failed to merge audio. ffmpeg error: {error}"
-                    else
-                        TelemetryScope.logInfo "Video and audio merged successfully" scope
-                
-                if File.Exists videoFile then File.Delete videoFile
-                if File.Exists audioFile then File.Delete audioFile
+                    match! runProcessCaptureAsync "ffmpeg" ffmpegArgs ffmpegTimeoutMs with
+                    | Error msg ->
+                        do! fallbackToVideoAsync $"Failed to merge audio: {msg}"
+                    | Ok (mergeExitCode, _, error) ->
+                        if mergeExitCode <> 0 then
+                            do! fallbackToVideoAsync $"Failed to merge audio. ffmpeg error: {error}"
+                        else
+                            TelemetryScope.logInfo "Video and audio merged successfully" scope
+                finally
+                    if File.Exists videoFile then try File.Delete videoFile with _ -> ()
+                    if File.Exists audioFile then try File.Delete audioFile with _ -> ()
 
                 return Video finalFile
             }
@@ -225,6 +226,7 @@ let shrinkVideoIfNeededAsync (videoPath: string) : Async<string> =
                         match! runVideoEncodeAsync "ffmpeg" ffmpegArgs ffmpegTimeoutMs with
                         | Error msg ->
                             TelemetryScope.logError None $"Failed to shrink video: {msg}" scope
+                            if File.Exists tempFile then File.Delete tempFile
                         | Ok (shrinkExitCode, _, error) ->
                             if shrinkExitCode = 0 && File.Exists tempFile then
                                 let compressedInfo = FileInfo tempFile

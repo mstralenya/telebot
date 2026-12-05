@@ -172,6 +172,7 @@ let private executeHttpRequestAsync (useProxy: bool) (request: HttpRequestMessag
                             Log.Warning("Transient HTTP {Status} from {Host}, retrying...", status, current.RequestUri.Host)
                             do! Async.Sleep(retryDelayMs (maxRetryAttempts - attemptsLeft + 1))
                             let! freshRequest = cloneRequestAsync current
+                            use _ = freshRequest
                             return! send (attemptsLeft - 1) freshRequest
                         else
                             let requestSize =
@@ -189,6 +190,7 @@ let private executeHttpRequestAsync (useProxy: bool) (request: HttpRequestMessag
                     Log.Warning(ex, "Transient HTTP failure calling {Host}, retrying...", current.RequestUri.Host)
                     do! Async.Sleep(retryDelayMs (maxRetryAttempts - attemptsLeft + 1))
                     let! freshRequest = cloneRequestAsync current
+                    use _ = freshRequest
                     return! send (attemptsLeft - 1) freshRequest
             }
 
@@ -259,6 +261,7 @@ let healthCheckAsync () : Async<bool> =
             // Factory-created clients wrap pooled handlers and must not be disposed
             let client = getClient "telebot_health"
             let! response = client.GetAsync("https://api.telegram.org") |> Async.AwaitTask
+            use _ = response
             let isHealthy = response.IsSuccessStatusCode || response.StatusCode = HttpStatusCode.NotFound
             healthCheckStatus.WithLabels([|"http_client"|]).Set(if isHealthy then 1.0 else 0.0)
             return isHealthy

@@ -166,3 +166,16 @@ type InstagramMediaResponse =
         [<JsonPropertyName("data")>]
         Data: InstagramData option
     }
+
+type InstagramInlineItem =
+    {
+        Url: string
+        IsVideo: bool
+        ThumbnailUrl: string option
+    }
+
+type InstagramInlineMedia =
+    {
+        Items: InstagramInlineItem list
+        Caption: string option
+    }

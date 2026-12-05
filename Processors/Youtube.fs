@@ -7,6 +7,7 @@ open System.Threading.Tasks
 open System.Text.RegularExpressions
 open System.Text.Json
 open System.Text.Json.Nodes
+open System.Text.Json.Serialization
 open Serilog
 open Telebot.Bus
 open Telebot.Handlers
@@ -17,7 +18,36 @@ open Telebot.Replies.Reply
 open Telebot.Ffmpeg
 open Wolverine.Attributes
 
+type YoutubeOEmbed =
+    {
+        [<JsonPropertyName("title")>]
+        Title: string
+        [<JsonPropertyName("author_name")>]
+        AuthorName: string
+        [<JsonPropertyName("thumbnail_url")>]
+        ThumbnailUrl: string
+    }
+
 module Youtube =
+    let internal fetchYoutubeOEmbedAsync (url: string) : Async<YoutubeOEmbed option> =
+        async {
+            try
+                let oembedUrl = $"https://www.youtube.com/oembed?url={Uri.EscapeDataString url}&format=json"
+                let useProxy = HttpClient.ProxyConfig.useProxyForYoutube()
+                let! response = HttpClient.getAsync oembedUrl useProxy
+                use _ = response
+                if response.IsSuccessStatusCode then
+                    let! json = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                    let options = JsonSerializerOptions(PropertyNameCaseInsensitive = true)
+                    let data = JsonSerializer.Deserialize<YoutubeOEmbed>(json, options)
+                    return Option.ofObj data
+                else
+                    return None
+            with ex ->
+                Log.Warning(ex, "Failed to fetch YouTube oEmbed for {Url}", url)
+                return None
+        }
+
     let youtubeRegex =
         Regex(
             @"https:\/\/(youtu\.be\/[a-zA-Z0-9_-]+|(?:www\.)?youtube\.com\/(watch\?v=[a-zA-Z0-9_-]+|shorts\/[a-zA-Z0-9_-]+))",

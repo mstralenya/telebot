@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <!-- Matches the suppression in telebot.fsproj: Suave pins FSharp.Core =10.0.102,
@@ -19,6 +19,7 @@
     <Compile Include="RepliesTests.fs" />
     <Compile Include="TwitterTests.fs" />
     <Compile Include="InfraTests.fs" />
+    <Compile Include="InlineHandlerTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

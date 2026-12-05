@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0-alpine AS build
 ARG BUILD_CONFIGURATION=Release
 # Semver computed by CI (MAJOR.MINOR.PATCH); falls back to 0.0.0-dev for local builds
 ARG APP_VERSION=0.0.0-dev
@@ -8,7 +8,7 @@ RUN dotnet restore "telebot.fsproj"
 COPY . .
 RUN dotnet publish "telebot.fsproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false /p:Version=${APP_VERSION}
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS final
+FROM mcr.microsoft.com/dotnet/aspnet:11.0-alpine AS final
 # Version of the application, available for debugging/troubleshooting
 ARG APP_VERSION=0.0.0-dev
 ENV TELEBOT_VERSION=${APP_VERSION}

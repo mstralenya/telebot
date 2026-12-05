@@ -1,11 +1,13 @@
 module Telebot.Bus
 
 open System
+open System.Threading
 open System.Threading.Tasks
 open Microsoft.Extensions.DependencyInjection
 open Microsoft.Extensions.Hosting
 open Microsoft.Extensions.Logging
 open System.Text.Json.Serialization
+open StackExchange.Redis
 open Wolverine
 open Wolverine.Redis
 open Serilog
@@ -14,7 +16,7 @@ open Telebot.TelemetryService
 
 // Global bus instance with proper async initialization
 let mutable private busHost: IHost option = None
-let private lockObj = obj()
+let private initLock = new SemaphoreSlim(1, 1)
 
 let getRedisConnectionString () =
     Config.get().RedisConnectionString
@@ -22,39 +24,45 @@ let getRedisConnectionString () =
 // Initialize the bus asynchronously
 let initializeBusAsync () : Async<unit> =
     async {
-        match busHost with
-        | Some _ -> return ()
-        | None ->
-            let redisConn = getRedisConnectionString()
-            Log.Information("Initializing message bus with persistent Redis transport ({RedisConn})...", redisConn)
+        if busHost.IsSome then return ()
+        else
+            do! initLock.WaitAsync() |> Async.AwaitTask
+            try
+                match busHost with
+                | Some _ -> return ()
+                | None ->
+                    let redisConn = getRedisConnectionString()
+                    Log.Information("Initializing message bus with persistent Redis transport ({RedisConn})...", redisConn)
 
-            let host =
-                Host
-                    .CreateDefaultBuilder()
-                    .UseWolverine(fun opts ->
-                        // Configure System.Text.Json serializer options for F# types (Discriminated Unions, Records, Options)
-                        opts.UseSystemTextJsonForSerialization(Action<System.Text.Json.JsonSerializerOptions>(_.Converters.Add(JsonFSharpConverter())
-                        ))
+                    let host =
+                        Host
+                            .CreateDefaultBuilder()
+                            .UseWolverine(fun opts ->
+                                // Configure System.Text.Json serializer options for F# types (Discriminated Unions, Records, Options)
+                                opts.UseSystemTextJsonForSerialization(Action<System.Text.Json.JsonSerializerOptions>(_.Converters.Add(JsonFSharpConverter())
+                                ))
 
-                        // Configure Redis Transport for persistent message streams.
-                        // Buffered mode processes messages in parallel (see MAX_PARALLEL_MESSAGES),
-                        // while still keeping them persisted in the stream until acknowledged.
-                        opts.UseRedisTransport(redisConn).AutoProvision() |> ignore
-                        opts.PublishAllMessages().ToRedisStream("telebot-messages") |> ignore
-                        opts.ListenToRedisStream("telebot-messages", "telebot-consumer-group")
-                            .BufferedInMemory()
-                            .MaximumParallelMessages(Config.get().MaxParallelMessages) |> ignore
-                        
-                        // Configure logging and metrics
-                        opts.Policies.LogMessageStarting(LogLevel.Information)
-                    )
-                    .Build()
+                                // Configure Redis Transport for persistent message streams.
+                                // Buffered mode processes messages in parallel (see MAX_PARALLEL_MESSAGES),
+                                // while still keeping them persisted in the stream until acknowledged.
+                                opts.UseRedisTransport(redisConn).AutoProvision() |> ignore
+                                opts.PublishAllMessages().ToRedisStream("telebot-messages") |> ignore
+                                opts.ListenToRedisStream("telebot-messages", "telebot-consumer-group")
+                                    .BufferedInMemory()
+                                    .MaximumParallelMessages(Config.get().MaxParallelMessages) |> ignore
+                                
+                                // Configure logging and metrics
+                                opts.Policies.LogMessageStarting(LogLevel.Information)
+                            )
+                            .Build()
 
-            do! host.StartAsync() |> Async.AwaitTask
-            busHost <- Some host
-            
-            Log.Information("Message bus initialized successfully with Redis transport")
-            initializeApplicationMetrics()
+                    do! host.StartAsync() |> Async.AwaitTask
+                    busHost <- Some host
+                    
+                    Log.Information("Message bus initialized successfully with Redis transport")
+                    initializeApplicationMetrics()
+            finally
+                initLock.Release() |> ignore
     }
 
 // Get the bus instance asynchronously
@@ -131,8 +139,11 @@ let healthCheckAsync () : Async<bool> =
             match busHost with
             | Some host ->
                 let! bus = getBusAsync ()
-                // Simple health check - try to get the bus service
-                let isHealthy = not (isNull bus)
+                let redisHealthy =
+                    match Option.ofObj (host.Services.GetService<IConnectionMultiplexer>()) with
+                    | Some mux -> mux.IsConnected
+                    | None -> true
+                let isHealthy = not (isNull bus) && redisHealthy
                 healthCheckStatus.WithLabels([|"message_bus"|]).Set(if isHealthy then 1.0 else 0.0)
                 return isHealthy
             | None ->

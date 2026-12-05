@@ -698,6 +698,88 @@ module Instagram =
             return! getInstagramReply realUrl
         }
 
+    let internal getInstagramInlineMediaAsync (url: string) : Async<InstagramInlineMedia option> =
+        async {
+            try
+                let useProxy = Telebot.HttpClient.ProxyConfig.useProxyForInstagramPosts()
+                let! resolvedUrl =
+                    if shareRegex.IsMatch url then
+                        getRealInstagramUrl url useProxy
+                    else
+                        async.Return url
+
+                match resolvedUrl with
+                | PostType(Reel id) ->
+                    let reelProxy = Telebot.HttpClient.ProxyConfig.useProxyForInstagramReels()
+                    let! media = fetchMediaData id reelProxy
+                    match media.Data |> Option.bind _.InstagramXdt with
+                    | Some xdt ->
+                        let thumb = xdt.ImageUrl
+                        let caption =
+                            let c = getCaption xdt
+                            if String.IsNullOrWhiteSpace c then None else Some c
+                        match xdt.VideoUrl with
+                        | Some vUrl ->
+                            return Some {
+                                Items = [{ Url = vUrl; IsVideo = true; ThumbnailUrl = thumb }]
+                                Caption = caption
+                            }
+                        | None -> return None
+                    | None -> return None
+
+                | PostType(Post(id, mediaIndex)) ->
+                    let! modernMedia = fetchModernPostMedia id useProxy
+                    match modernMedia with
+                    | Some (items, caption) ->
+                        let selectedItems =
+                            match mediaIndex with
+                            | Some index -> items |> List.tryItem (index - 1) |> Option.toList
+                            | None -> items
+                        let inlineItems =
+                            selectedItems
+                            |> List.map (fun (mUrl, isVid) ->
+                                { Url = mUrl; IsVideo = isVid; ThumbnailUrl = Some mUrl }
+                            )
+                        return Some { Items = inlineItems; Caption = caption }
+                    | None ->
+                        let! media = fetchMediaData id useProxy
+                        match media.Data |> Option.bind _.InstagramXdt with
+                        | Some xdt ->
+                            let caption =
+                                let c = getCaption xdt
+                                if String.IsNullOrWhiteSpace c then None else Some c
+                            match xdt.EdgeSidecarToChildren with
+                            | Some { Edges = edges } when not edges.IsEmpty ->
+                                let selectedEdges =
+                                    match mediaIndex with
+                                    | Some index -> edges |> List.tryItem (index - 1) |> Option.toList
+                                    | None -> edges
+                                let inlineItems =
+                                    selectedEdges
+                                    |> List.choose (fun e ->
+                                        let u = if e.Node.IsVideo then e.Node.VideoUrl else e.Node.DisplayUrl
+                                        let thumb = if String.IsNullOrWhiteSpace e.Node.DisplayUrl then None else Some e.Node.DisplayUrl
+                                        if not (String.IsNullOrWhiteSpace u) then
+                                            Some { Url = u; IsVideo = e.Node.IsVideo; ThumbnailUrl = thumb }
+                                        else None
+                                    )
+                                return Some { Items = inlineItems; Caption = caption }
+                            | _ ->
+                                let thumb = xdt.ImageUrl
+                                let item =
+                                    if xdt.IsVideo then
+                                        xdt.VideoUrl |> Option.map (fun u -> { Url = u; IsVideo = true; ThumbnailUrl = thumb })
+                                    else
+                                        xdt.ImageUrl |> Option.map (fun u -> { Url = u; IsVideo = false; ThumbnailUrl = thumb })
+                                return item |> Option.map (fun i -> { Items = [i]; Caption = caption })
+                        | None -> return None
+
+                | _ -> return None
+            with ex ->
+                Log.Warning(ex, "Failed to resolve Instagram inline media for {Url}", url)
+                return None
+        }
+
     // Audio extraction: download video then extract audio via ffmpeg
     let private extractAudioFromVideoAsync (videoUrl: string) (id: string option) useProxy =
         async {

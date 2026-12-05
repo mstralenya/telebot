@@ -117,6 +117,7 @@ let ensureVideoHasAudioAsync (filePath: string) : Async<unit> =
                         match! runProcessCaptureAsync "ffmpeg" ffmpegArgs ffmpegTimeoutMs with
                         | Error msg ->
                             TelemetryScope.logError None $"Failed to add silent audio track: {msg}" scope
+                            if File.Exists tempFilePath then File.Delete tempFilePath
                         | Ok (ffmpegExitCode, _, ffmpegError) ->
                             if ffmpegExitCode = 0 then
                                 File.Move(tempFilePath, filePath, true)

@@ -26,16 +26,31 @@ module Twitter =
             $"https://{url}"
 
     let internal buildTwitterApiUrl (apiBase: string) (translationLang: string option) (url: string) =
-        let url = normalizeTwitterUrl url
-        let apiBase = apiBase.TrimEnd('/') + "/"
-        let replaced =
-            url.Replace("https://x.com/", apiBase)
-               .Replace("https://twitter.com/", apiBase)
+        let normalized = normalizeTwitterUrl url
+        let parsed = Uri(normalized)
+        let baseUri = Uri(apiBase.TrimEnd('/') + "/")
+
+        let host = parsed.Host.ToLowerInvariant()
+        let isTwitterHost =
+            host = "x.com"
+            || host = "www.x.com"
+            || host = "twitter.com"
+            || host = "www.twitter.com"
+
+        let builder =
+            if isTwitterHost then
+                let b = UriBuilder(baseUri)
+                let basePath = b.Path.TrimEnd('/')
+                let relPath = parsed.AbsolutePath.TrimStart('/')
+                b.Path <- if String.IsNullOrEmpty relPath then basePath else $"{basePath}/{relPath}"
+                b.Query <- parsed.Query.TrimStart('?')
+                b
+            else
+                UriBuilder(parsed)
 
         match translationLang with
-        | None -> replaced
+        | None -> builder.Uri.AbsoluteUri
         | Some langCode ->
-            let builder = UriBuilder(replaced)
             builder.Path <- $"{builder.Path.TrimEnd('/')}/{langCode}"
             builder.Uri.AbsoluteUri
 
@@ -45,7 +60,7 @@ module Twitter =
         buildTwitterApiUrl config.TwitterApiBase config.TwitterTranslationLang url
 
     // Main function to process the URL and return the Tweet structure
-    let private getTweetFromUrlAsync (url: string) =
+    let internal getTweetFromUrlAsync (url: string) =
         async {
             let newUrl = replaceDomain url
             match Config.get().TwitterTranslationLang with

@@ -36,6 +36,33 @@ let ``reply parameters allow delivery when source message is unavailable`` () =
     Assert.Equal(Some true, parameters.AllowSendingWithoutReply)
 
 [<Fact>]
+let ``truncateWithEllipsis closes blockquote after truncating caption`` () =
+    let caption = $"<b>Author</b><blockquote>{System.String('x', 1200)}</blockquote>"
+    let result = truncateWithEllipsis (Some caption) 1024 |> Option.get
+
+    Assert.True(result.Length <= 1024)
+    Assert.EndsWith("...</blockquote>", result)
+    Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(result, "<blockquote>").Count)
+    Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(result, "</blockquote>").Count)
+
+[<Fact>]
+let ``truncateWithEllipsis closes nested HTML tags in reverse order`` () =
+    let caption = $"<blockquote><b>{System.String('x', 100)}</b></blockquote>"
+    let result = truncateWithEllipsis (Some caption) 50 |> Option.get
+
+    Assert.Equal(50, result.Length)
+    Assert.EndsWith("...</b></blockquote>", result)
+
+[<Fact>]
+let ``truncateWithEllipsis does not split HTML entities or emoji`` () =
+    let caption = $"<blockquote>{System.String('x', 20)}&amp;😀tail</blockquote>"
+    let result = truncateWithEllipsis (Some caption) 50 |> Option.get
+
+    Assert.DoesNotContain("&am...", result)
+    Assert.DoesNotContain("�", result)
+    Assert.EndsWith("</blockquote>", result)
+
+[<Fact>]
 let ``chunkGalleryMedia splits on max count of 10`` () =
     let media = [ for _ in 1..13 -> Photo "/nonexistent/photo.jpg" ]
     let chunks = chunkGalleryMedia media
